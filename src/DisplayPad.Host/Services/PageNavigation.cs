@@ -6,7 +6,8 @@ namespace DisplayPad.Host.Services;
 /// <summary>Shared folder path and upload boundary for the editor and physical keys.</summary>
 public sealed class PageNavigation
 {
-    private readonly Func<PageViewModel, bool, Task<DeviceUploadResult>> _upload;
+    private readonly Func<PadPage, bool, Task<DeviceUploadResult>> _upload;
+    private PadPage? _committed;
     private readonly List<FolderLocation> _path = new();
     private int _connectionVersion;
     private bool _resyncRequested;
@@ -21,13 +22,16 @@ public sealed class PageNavigation
     public bool IsSynchronized { get; private set; }
     public bool CanDispatchPadActions => DeviceConnected && IsSynchronized && !IsBusy;
 
-    public PageNavigation(PageViewModel root, Func<PageViewModel, bool, Task<DeviceUploadResult>> upload)
+    public PageNavigation(PageViewModel root, Func<PadPage, bool, Task<DeviceUploadResult>> upload)
     {
         CurrentPage = root;
         SelectedKey = root.Keys.First();
         SelectedKey.IsSelected = true;
         _upload = upload;
     }
+
+    internal PadPage? CommittedPage =>
+        CanDispatchPadActions && _committed?.Source == CurrentPage ? _committed : null;
 
     public bool IsEditableKey(KeyViewModel key) => CurrentPage.Keys.Contains(key) &&
         (!InFolder || key.KeyIndex != AppConfig.FolderBackKeyIndex);
@@ -41,7 +45,8 @@ public sealed class PageNavigation
 
     public Task<bool> OpenFolderAsync(KeyViewModel key, string defaultName)
     {
-        if (IsBusy || !IsEditableKey(key) || key.ActionType != KeyActionType.Folder)
+        if (IsBusy || _path.Count >= ConfigValidator.MaximumFolderDepth ||
+            !IsEditableKey(key) || key.ActionType != KeyActionType.Folder)
             return Task.FromResult(false);
 
         return RunAsync(async () =>
@@ -91,11 +96,21 @@ public sealed class PageNavigation
         ? Task.FromResult(false)
         : RunAsync(() => TransferAsync(CurrentPage, InFolder));
 
+    internal Task<bool> ResetDeviceAsync(Func<Task<bool>> reset)
+    {
+        if (IsBusy) return Task.FromResult(false);
+        // The SDK can clear the pictures even if resetting the keys fails.
+        _committed = null;
+        IsSynchronized = false;
+        return RunAsync(reset);
+    }
+
     public async Task SetDeviceConnectedAsync(bool connected)
     {
         if (DeviceConnected == connected) return;
         DeviceConnected = connected;
         _connectionVersion++;
+        _committed = null;
         IsSynchronized = false;
         _resyncRequested = connected;
         Changed?.Invoke();
@@ -111,11 +126,14 @@ public sealed class PageNavigation
         int version = _connectionVersion;
         bool wasSynchronized = IsSynchronized;
         IsSynchronized = false;
-        var result = await _upload(page, backButton);
+        var pending = new PadPage(page);
+        var result = await _upload(pending, backButton);
         if (version != _connectionVersion || !DeviceConnected) return false;
-        IsSynchronized = result.Success ||
+        bool complete = result.Success && result.UploadedKeys == AppConfig.KeyCount;
+        if (complete) _committed = pending;
+        IsSynchronized = complete ||
             (wasSynchronized && result.Error == DeviceUploadError.UploadFailedRolledBack);
-        return result.Success;
+        return complete;
     }
 
     private async Task<bool> RunAsync(Func<Task<bool>> operation)
@@ -149,3 +167,14 @@ public sealed class PageNavigation
 }
 
 public sealed record FolderLocation(PageViewModel Page, KeyViewModel FolderKey);
+
+/// <summary>Images and actions come from one snapshot. Keep the editor objects only for feedback and folder navigation.</summary>
+public sealed class PadPage(PageViewModel page)
+{
+    public PageViewModel Source { get; } = page;
+    public PageConfig Snapshot { get; } = page.ToModel();
+    private readonly KeyViewModel[] _editorKeys = page.Keys.ToArray();
+
+    internal (KeyConfig Binding, KeyViewModel EditorKey) KeyAt(int index) =>
+        (Snapshot.Keys[index], _editorKeys[index]);
+}

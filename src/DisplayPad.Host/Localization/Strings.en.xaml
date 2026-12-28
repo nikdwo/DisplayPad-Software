@@ -257,6 +257,8 @@
     <s:String x:Key="MsgObsDisconnected">OBS: not connected</s:String>
     <s:String x:Key="MsgOnePage">Only one page available.</s:String>
     <s:String x:Key="MsgLastPage">Cannot delete the last page.</s:String>
+    <s:String x:Key="MsgPageJumpsDisabled">Disabled jumps to the deleted page ({0}).</s:String>
+    <s:String x:Key="MsgInvalidPageTarget">Page {0} does not exist. Choose a page number from 1 to {1}.</s:String>
     <s:String x:Key="MsgLastProfile">Cannot delete the last profile.</s:String>
     <s:String x:Key="MsgPageActive">Active page: {0}</s:String>
     <s:String x:Key="MsgProfileActive">Active profile: {0}</s:String>
@@ -277,8 +279,8 @@
     <s:String x:Key="MsgBCEnabled">Base Camp service activated and started.</s:String>
     <s:String x:Key="MsgBCEnableFail">Failed to enable Base Camp: {0}</s:String>
     <s:String x:Key="MsgResetting">Resetting pad mapping…</s:String>
-    <s:String x:Key="MsgResetOk">Old mapping deleted. Use "Upload to device" for the new icons.</s:String>
-    <s:String x:Key="MsgResetFail">Reset failed – is the pad connected?</s:String>
+    <s:String x:Key="MsgResetOk">Old mapping deleted. Use "Upload to device" to reactivate the keys.</s:String>
+    <s:String x:Key="MsgResetFail">Reset failed. Check the connection and upload the key mapping again.</s:String>
     <s:String x:Key="MsgNoAction">No action configured for testing.</s:String>
     <s:String x:Key="MsgOBSDone">OBS command executed</s:String>
     <s:String x:Key="MsgOBSError">OBS error – {0}</s:String>
@@ -369,6 +371,8 @@ Afterwards the pad will no longer execute old commands on its own. Continue?</s:
     <s:String x:Key="ErrorAdminProcessExitCode">The administrative process exited with code {0}.</s:String>
     <s:String x:Key="ErrorAdminRightsDenied">The operation was cancelled because administrator privileges were not granted.</s:String>
     <s:String x:Key="ErrorRemoteMissingFingerprint">A valid SHA-256 certificate fingerprint is missing.</s:String>
+    <s:String x:Key="ErrorRemoteConnectionChanged">The agent connection changed during the request. Check the target computer and execution status.</s:String>
+    <s:String x:Key="ErrorRemoteInvalidAddress">Enter a valid computer name or IP address. If you paste a port number, it must match the port field.</s:String>
     <s:String x:Key="ErrorRemoteHttpError">The agent responded with HTTP {0}.</s:String>
     <s:String x:Key="ErrorRemoteNetworkError">The agent is unavailable because of a network error.</s:String>
     <s:String x:Key="ErrorAgentTooManyAuthenticationFailures">Too many failed authentication attempts.</s:String>

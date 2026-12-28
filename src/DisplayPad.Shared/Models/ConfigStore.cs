@@ -79,11 +79,11 @@ public sealed class ConfigRepository : IConfigRepository
         var directory = Path.GetDirectoryName(_path) ?? throw new InvalidOperationException(nameof(_path));
         Directory.CreateDirectory(directory);
         var temporaryPath = _path + ".tmp";
-        File.WriteAllText(temporaryPath, json, new UTF8Encoding(false));
         try
         {
+            File.WriteAllText(temporaryPath, json, new UTF8Encoding(false));
             if (File.Exists(_path))
-                File.Replace(temporaryPath, _path, BackupPath, true);
+                File.Replace(temporaryPath, _path, ReplacementBackupPath(), true);
             else
                 File.Move(temporaryPath, _path);
         }
@@ -92,6 +92,21 @@ public sealed class ConfigRepository : IConfigRepository
             if (File.Exists(temporaryPath))
                 File.Delete(temporaryPath);
         }
+    }
+
+    private string ReplacementBackupPath()
+    {
+        // Loading and saving may use different repositories. Check the actual file before
+        // rotating it over a potentially good backup, including after a restart.
+        if (File.Exists(BackupPath))
+        {
+            try { ReadAndValidate(_path); }
+            catch (Exception ex) when (IsConfigurationError(ex))
+            {
+                return $"{_path}.corrupt-{Guid.NewGuid():N}";
+            }
+        }
+        return BackupPath;
     }
 
     private static bool IsConfigurationError(Exception error) =>

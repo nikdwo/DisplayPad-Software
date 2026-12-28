@@ -51,9 +51,6 @@ public static class ConfigValidator
         var duplicates = page.Keys.GroupBy(k => k?.KeyIndex).Where(g => g.Count() > 1).Select(g => g.Key).ToArray();
         if (duplicates.Length > 0)
             Fail(OperationErrorCode.ConfigDuplicateKeys, string.Join(", ", duplicates));
-        if (page.Keys.Any(k => k is null || k.KeyIndex is < 0 or >= AppConfig.KeyCount))
-            Fail(OperationErrorCode.ConfigKeyIndexInvalid);
-
         page.EnsureKeys();
         if (page.Keys.Count != AppConfig.KeyCount ||
             !page.Keys.Select(k => k.KeyIndex).SequenceEqual(Enumerable.Range(0, AppConfig.KeyCount)))

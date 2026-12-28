@@ -16,33 +16,68 @@ public interface IRemoteAgentClient
 
 public sealed class ActionDispatcher : IRemoteAgentClient, IDisposable
 {
-    private HttpClient? _http;
-    private string _baseUrl = "";
-    private string _token = "";
-    private string _configurationKey = "";
-
-    public ActionDispatcher() { }
-
-    internal ActionDispatcher(HttpClient http, string baseUrl, string token)
+    private sealed record Connection(HttpClient Http, Uri Address, string Token)
     {
-        _http = http;
-        _baseUrl = baseUrl;
-        _token = token;
+        public HttpRequestMessage Request(HttpMethod method, string path)
+        {
+            var request = new HttpRequestMessage(method, new Uri(Address, path));
+            request.Headers.Add("X-Auth-Token", Token);
+            return request;
+        }
     }
+
+    private readonly Func<string, HttpClient> _createClient;
+    private Connection? _connection;
+    private (string Host, int Port, string Token, string Fingerprint) _configuration;
+    private OperationErrorCode _configurationError = OperationErrorCode.RemoteMissingFingerprint;
+
+    public ActionDispatcher() : this(CreatePinnedClient) { }
+
+    internal ActionDispatcher(Func<string, HttpClient> createClient) => _createClient = createClient;
 
     public void Configure(string host, int port, string token, string certificateFingerprint)
     {
         var fingerprint = NormalizeFingerprint(certificateFingerprint);
-        var key = $"{host}|{port}|{token}|{fingerprint}";
-        if (key == _configurationKey) return;
+        var key = (host, port, token, fingerprint);
+        if (key == _configuration) return;
+        Connection? next = null;
+        if (!TryGetAddress(host, port, out var address))
+            _configurationError = OperationErrorCode.RemoteInvalidAddress;
+        else if (fingerprint.Length != 64)
+            _configurationError = OperationErrorCode.RemoteMissingFingerprint;
+        else
+            next = new Connection(_createClient(fingerprint), address, token);
 
-        _configurationKey = key;
-        _baseUrl = $"https://{host}:{port}";
-        _token = token;
-        _http?.Dispose();
-        _http = null;
-        if (fingerprint.Length != 64 || !fingerprint.All(Uri.IsHexDigit)) return;
+        _configuration = key;
+        Interlocked.Exchange(ref _connection, next)?.Http.Dispose();
+    }
 
+    internal static bool TryGetAddress(string? host, int port,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Uri? address)
+    {
+        address = null;
+        if (port is < 1 or > 65535 || string.IsNullOrWhiteSpace(host)) return false;
+        var name = host.Trim();
+        if (name.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) name = name[8..];
+        if (name.IndexOfAny(['/', '\\', '?', '#', '@']) >= 0 || name.Any(char.IsWhiteSpace)) return false;
+
+        // The agent displays NAME:PORT. Accept it only if both port fields agree.
+        int separator = name.LastIndexOf(':');
+        if (Uri.CheckHostName(name) == UriHostNameType.IPv6)
+            name = $"[{name.Trim('[', ']')}]";
+        else if (separator >= 0)
+        {
+            if (!int.TryParse(name.AsSpan(separator + 1), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out int pastedPort) || pastedPort != port)
+                return false;
+            name = name[..separator];
+        }
+        return Uri.CheckHostName(name) != UriHostNameType.Unknown &&
+               Uri.TryCreate($"https://{name}:{port}/", UriKind.Absolute, out address);
+    }
+
+    private static HttpClient CreatePinnedClient(string fingerprint)
+    {
         var handler = new HttpClientHandler
         {
             UseProxy = false,
@@ -53,19 +88,20 @@ public sealed class ActionDispatcher : IRemoteAgentClient, IDisposable
                 return CryptographicOperations.FixedTimeEquals(actual, Convert.FromHexString(fingerprint));
             }
         };
-        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
     }
 
     public async Task<ExecuteResponse> ExecuteAsync(KeyAction action, CancellationToken cancellationToken = default)
     {
-        if (_http is null)
-            return new ExecuteResponse { Success = false, ErrorCode = OperationErrorCode.RemoteMissingFingerprint };
+        var connection = Volatile.Read(ref _connection);
+        if (connection is null)
+            return new ExecuteResponse { ErrorCode = _configurationError };
         try
         {
             if (action.Type == KeyActionType.LaunchProgram)
             {
-                using var capabilityRequest = CreateRequest(HttpMethod.Get, "/ping");
-                using var capabilityResponse = await _http.SendAsync(capabilityRequest, cancellationToken);
+                using var capabilityRequest = connection.Request(HttpMethod.Get, "/ping");
+                using var capabilityResponse = await connection.Http.SendAsync(capabilityRequest, cancellationToken);
                 if (!capabilityResponse.IsSuccessStatusCode)
                     return new ExecuteResponse
                     {
@@ -78,9 +114,11 @@ public sealed class ActionDispatcher : IRemoteAgentClient, IDisposable
                 if (!capabilities.SupportsProgramLaunch)
                     return new ExecuteResponse { ErrorCode = OperationErrorCode.AgentProgramUpdateRequired };
             }
-            using var request = CreateRequest(HttpMethod.Post, "/execute");
-            request.Content = JsonContent.Create(new ExecuteRequest { Action = action });
-            using var response = await _http.SendAsync(request, cancellationToken);
+            if (connection != Volatile.Read(ref _connection))
+                return new ExecuteResponse { ErrorCode = OperationErrorCode.RemoteConnectionChanged };
+            using var request = connection.Request(HttpMethod.Post, "/execute");
+            request.Content = JsonContent.Create(new { Action = RemoteFields(action) });
+            using var response = await connection.Http.SendAsync(request, cancellationToken);
             var result = await response.Content.ReadFromJsonAsync<ExecuteResponse>(cancellationToken: cancellationToken);
             return result ?? new ExecuteResponse
             {
@@ -89,8 +127,10 @@ public sealed class ActionDispatcher : IRemoteAgentClient, IDisposable
                 ErrorParameters = new[] { ((int)response.StatusCode).ToString() }
             };
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        catch (Exception ex) when (IsRequestError(ex))
         {
+            if (connection != Volatile.Read(ref _connection))
+                return new ExecuteResponse { ErrorCode = OperationErrorCode.RemoteConnectionChanged };
             return new ExecuteResponse
             {
                 Success = false,
@@ -102,29 +142,39 @@ public sealed class ActionDispatcher : IRemoteAgentClient, IDisposable
 
     public async Task<PingResponse?> PingAsync(CancellationToken cancellationToken = default)
     {
-        if (_http is null) return null;
+        var connection = Volatile.Read(ref _connection);
+        if (connection is null) return null;
         try
         {
-            using var request = CreateRequest(HttpMethod.Get, "/ping");
-            using var response = await _http.SendAsync(request, cancellationToken);
+            using var request = connection.Request(HttpMethod.Get, "/ping");
+            using var response = await connection.Http.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode) return null;
-            return await response.Content.ReadFromJsonAsync<PingResponse>(cancellationToken: cancellationToken);
+            var ping = await response.Content.ReadFromJsonAsync<PingResponse>(cancellationToken: cancellationToken);
+            return connection == Volatile.Read(ref _connection) ? ping : null;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (IsRequestError(ex))
         {
             return null;
         }
     }
 
-    private HttpRequestMessage CreateRequest(HttpMethod method, string path)
+    // Keep the existing ExecuteRequest wire format, including the enum converter.
+    // Callers may also supply legacy actions with unrelated or sensitive fields.
+    private static object RemoteFields(KeyAction action) => action.Type switch
     {
-        var request = new HttpRequestMessage(method, _baseUrl + path);
-        request.Headers.Add("X-Auth-Token", _token);
-        return request;
-    }
+        KeyActionType.Hotkey => new { action.Type, action.Hotkey },
+        KeyActionType.Command => new { action.Type, action.CommandLine, action.WorkingDirectory },
+        KeyActionType.LaunchProgram when action.ProgramPath?.Trim().EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) == true
+            => new { action.Type, action.ProgramPath },
+        KeyActionType.LaunchProgram => new { action.Type, action.ProgramPath, action.ProgramArguments, action.WorkingDirectory },
+        _ => new { action.Type }
+    };
+
+    private static bool IsRequestError(Exception ex) =>
+        ex is HttpRequestException or OperationCanceledException or ObjectDisposedException or JsonException or FormatException;
 
     private static string NormalizeFingerprint(string? value) =>
         new((value ?? "").Where(char.IsAsciiHexDigit).Select(char.ToUpperInvariant).ToArray());
 
-    public void Dispose() => _http?.Dispose();
+    public void Dispose() => Interlocked.Exchange(ref _connection, null)?.Http.Dispose();
 }

@@ -98,6 +98,58 @@ public sealed class ConfigRepositoryTests : IDisposable
     }
 
     [Fact]
+    public void FirstSaveAfterRecoveryPreservesBackupThenResumesNormalRotation()
+    {
+        var repository = new ConfigRepository(PathUnderTest);
+        var config = CreateConfig();
+        repository.Save(config);
+        repository.Save(config);
+        var backup = PathUnderTest + ".bak";
+        var validBackup = File.ReadAllBytes(backup);
+        File.WriteAllText(PathUnderTest, "corrupt");
+        var recovered = repository.Load();
+        Assert.True(recovered.RecoveredFromBackup);
+        recovered.Config.Profiles[0].Name = "Recovered";
+        var newRepository = new ConfigRepository(PathUnderTest);
+        newRepository.Save(recovered.Config);
+        Assert.Equal(validBackup, File.ReadAllBytes(backup));
+        Assert.Equal("corrupt", File.ReadAllText(Assert.Single(Directory.GetFiles(_directory, "*.corrupt-*"))));
+        Assert.Equal("Recovered", newRepository.Load().Config.Profiles[0].Name);
+        recovered.Config.Profiles[0].Name = "Newer";
+        newRepository.Save(recovered.Config);
+        Assert.Equal("Recovered", new ConfigRepository(backup).Load().Config.Profiles[0].Name);
+    }
+
+    [Theory]
+    [InlineData("""{"Profiles":[null]}""")]
+    [InlineData("""{"Profiles":[{"Pages":[null]}]}""")]
+    [InlineData("""{"Profiles":[{"Pages":[{"Keys":[null]}]}]}""")]
+    [InlineData("""{"Profiles":[{"Pages":[{"Keys":[{"KeyIndex":12}]}]}]}""")]
+    [InlineData("""{"Profiles":[{"Pages":[{"Keys":null}]}]}""")]
+    [InlineData("""{"Profiles":[{"Pages":null}]}""")]
+    [InlineData("""{"Profiles":null}""")]
+    [InlineData("""{"Pages":[null]}""")]
+    [InlineData("""{"Keys":[null]}""")]
+    [InlineData("""{"Keys":[{"KeyIndex":-1}]}""")]
+    public void InvalidObjectsAreRejectedBeforeMigrationAndRecoverFromBackup(string json)
+    {
+        var repository = new ConfigRepository(PathUnderTest);
+        var config = CreateConfig();
+        config.Profiles[0].Name = "Backup";
+        repository.Save(config);
+        File.WriteAllText(PathUnderTest, json);
+        var error = Assert.Throws<ConfigLoadException>(() => repository.Load());
+        Assert.IsType<ConfigValidationException>(error.InnerException);
+        File.Copy(PathUnderTest, PathUnderTest + ".bak");
+        Assert.Equal(OperationErrorCode.ConfigAndBackupInvalid,
+            Assert.Throws<ConfigLoadException>(() => repository.Load()).Result.ErrorCode);
+        new ConfigRepository(PathUnderTest + ".bak").Save(config);
+        var recovered = repository.Load();
+        Assert.True(recovered.RecoveredFromBackup);
+        Assert.Equal("Backup", recovered.Config.Profiles[0].Name);
+    }
+
+    [Fact]
     public void SavedSecretsAreNotPlaintextAndRoundTrip()
     {
         var repository = new ConfigRepository(PathUnderTest);

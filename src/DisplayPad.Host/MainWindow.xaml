@@ -626,6 +626,7 @@
                                     <ComboBoxItem Content="{DynamicResource AcNvidia}"
                                                   Tag="{x:Static vm:EditorActionType.Nvidia}"/>
                                     <ComboBoxItem Content="{DynamicResource AcFolder}"
+                                                  IsEnabled="{Binding CanCreateFolder}"
                                                   Tag="{x:Static vm:EditorActionType.Folder}"/>
                                 </ComboBox>
 

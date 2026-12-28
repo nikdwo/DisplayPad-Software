@@ -9,16 +9,18 @@ public class PageConfig
 
     public void EnsureKeys()
     {
-        Keys ??= new List<KeyConfig>();
+        // Check before filling missing slots. A corrupt key must not disappear during migration.
+        if (Keys is null)
+            throw new ConfigValidationException(OperationResult.Fail(OperationErrorCode.ConfigNullKeys));
+        if (Keys.Any(k => k is null || k.KeyIndex is < 0 or >= AppConfig.KeyCount))
+            throw new ConfigValidationException(OperationResult.Fail(OperationErrorCode.ConfigKeyIndexInvalid));
         for (int i = 0; i < AppConfig.KeyCount; i++)
         {
             if (!Keys.Any(k => k.KeyIndex == i))
                 // Keep KeyConfig's legacy default for old actions whose JSON omits Target.
                 Keys.Add(new KeyConfig { KeyIndex = i, Target = ActionTarget.Local });
         }
-        Keys = Keys.Where(k => k.KeyIndex is >= 0 and < AppConfig.KeyCount)
-                   .OrderBy(k => k.KeyIndex)
-                   .ToList();
+        Keys = Keys.OrderBy(k => k.KeyIndex).ToList();
     }
 }
 
@@ -29,12 +31,14 @@ public class ProfileConfig
 
     public void EnsurePages(IConfigNameProvider? names = null, string language = "en")
     {
-        Pages ??= new List<PageConfig>();
+        if (Pages is null)
+            throw new ConfigValidationException(OperationResult.Fail(OperationErrorCode.ConfigPageRequired));
         if (Pages.Count == 0)
             Pages.Add(new PageConfig { Name = names?.PageName(language, 1) ?? "Page 1" });
         for (var index = 0; index < Pages.Count; index++)
         {
-            var page = Pages[index];
+            var page = Pages[index] ??
+                throw new ConfigValidationException(OperationResult.Fail(OperationErrorCode.ConfigNullPage));
             page.Name ??= names?.PageName(language, index + 1) ?? $"Page {index + 1}";
             page.EnsureKeys();
         }
@@ -100,6 +104,8 @@ public class AppConfig
 
     public void EnsureProfiles(IConfigNameProvider? names = null)
     {
+        if (Profiles is null && Pages is not { Count: > 0 } && Keys is not { Count: > 0 })
+            throw new ConfigValidationException(OperationResult.Fail(OperationErrorCode.ConfigProfileRequired));
         Profiles ??= new List<ProfileConfig>();
         // Stufe 1: sehr alte config (Keys-Liste) → erste Seite in Pages
         if (Keys is { Count: > 0 })
@@ -124,9 +130,9 @@ public class AppConfig
 
         for (var index = 0; index < Profiles.Count; index++)
         {
-            var profile = Profiles[index];
+            var profile = Profiles[index] ??
+                throw new ConfigValidationException(OperationResult.Fail(OperationErrorCode.ConfigNullProfile));
             profile.Name ??= names?.ProfileName(Language, index + 1) ?? $"Profile {index + 1}";
-            profile.Pages ??= new List<PageConfig>();
             profile.EnsurePages(names, Language);
         }
 

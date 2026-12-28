@@ -10,6 +10,96 @@ public sealed class PageNavigationTests
 {
     private static readonly DeviceUploadResult Success = new(true, AppConfig.KeyCount);
 
+    [Fact]
+    public async Task ChoosingFolderIsImmediatelySavableAndEditorStopsAtEightLevels()
+    {
+        var root = CreatePage();
+        var navigation = new PageNavigation(root, (_, _) => throw new InvalidOperationException("Offline"));
+        for (int level = 1; level <= ConfigValidator.MaximumFolderDepth; level++)
+        {
+            var key = navigation.SelectedKey;
+            Assert.True(key.CanCreateFolder);
+            key.EditorAction = EditorActionType.Folder;
+            Assert.Equal(12, key.FolderPage!.Keys.Count);
+            ConfigValidator.Validate(new AppConfig
+            {
+                Profiles = [new ProfileConfig { Name = "P", Pages = [root.ToModel()] }]
+            });
+            Assert.True(await navigation.OpenFolderAsync(key, "Folder"));
+        }
+
+        var last = navigation.SelectedKey;
+        last.EditorAction = EditorActionType.Multimedia;
+        last.EditorAction = EditorActionType.Folder;
+        Assert.False(last.CanCreateFolder);
+        Assert.Equal(EditorActionType.Multimedia, last.EditorAction);
+        Assert.Null(last.FolderPage);
+        Assert.False(await navigation.OpenFolderAsync(last, "Too deep"));
+        var loaded = new PageViewModel(root.ToModel());
+        for (int i = 0; i < ConfigValidator.MaximumFolderDepth; i++) loaded = loaded.Keys[0].FolderPage!;
+        Assert.False(loaded.Keys[0].CanCreateFolder);
+        Assert.Equal(EditorActionType.Multimedia, loaded.Keys[0].EditorAction);
+    }
+
+    [Fact]
+    public async Task PhysicalActionsAndTargetsChangeOnlyAfterACompleteTransfer()
+    {
+        var page = CreatePage();
+        var first = page.Keys[0];
+        first.Label = "A";
+        first.ActionType = KeyActionType.Hotkey;
+        first.Hotkey = "F1";
+        first.Target = ActionTarget.Remote;
+        var other = page.Keys[1];
+        other.Label = "B";
+        other.ActionType = KeyActionType.Command;
+        other.CommandLine = "echo B";
+        var result = Success;
+        var navigation = new PageNavigation(page, (_, _) => Task.FromResult(result));
+        await navigation.SetDeviceConnectedAsync(true);
+        Assert.True(page.MoveKey(first, other, false));
+        first.Hotkey = "F2";
+        first.Target = ActionTarget.Local;
+
+        var displayed = navigation.CommittedPage!;
+        var (binding, editor) = displayed.KeyAt(0);
+        Assert.Same(first, editor);
+        Assert.Equal("A", binding.Label);
+        Assert.Equal("F1", binding.Action.Hotkey);
+        Assert.Equal(ActionTarget.Remote, binding.Target);
+        result = new(false, 3, Error: DeviceUploadError.UploadFailedRolledBack);
+        Assert.False(await navigation.SynchronizeAsync());
+        Assert.Same(displayed, navigation.CommittedPage);
+
+        result = Success;
+        Assert.True(await navigation.SynchronizeAsync());
+        Assert.Equal("echo B", navigation.CommittedPage!.KeyAt(0).Binding.Action.CommandLine);
+        Assert.Equal("F2", navigation.CommittedPage.KeyAt(1).Binding.Action.Hotkey);
+        result = new(true, 11);
+        Assert.False(await navigation.SynchronizeAsync());
+        Assert.Null(navigation.CommittedPage);
+    }
+
+    [Fact]
+    public async Task CommittedDirectJumpsFollowReorderingIndependentlyOfDrafts()
+    {
+        var profile = new ProfileViewModel(new ProfileConfig
+        {
+            Pages = [CreatePage().ToModel(), CreatePage().ToModel(), CreatePage().ToModel()]
+        });
+        var page = profile.Pages[0];
+        var key = page.Keys[0];
+        key.ActionType = KeyActionType.SwitchPage;
+        key.PageSwitchMode = PageSwitchMode.GoTo;
+        key.TargetPage = 2;
+        var navigation = new PageNavigation(page, (_, _) => Task.FromResult(Success));
+        await navigation.SetDeviceConnectedAsync(true);
+        key.TargetPage = 3;
+        Assert.True(profile.MovePage(profile.Pages[1], 0, navigation.CommittedPage!.Snapshot));
+        Assert.Equal(1, navigation.CommittedPage.KeyAt(0).Binding.Action.TargetPage);
+        Assert.Equal(3, key.TargetPage);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -21,7 +111,7 @@ public sealed class PageNavigationTests
         var uploads = new List<(PageViewModel Page, bool Back)>();
         var navigation = new PageNavigation(root, (page, back) =>
         {
-            uploads.Add((page, back));
+            uploads.Add((page.Source, back));
             return Task.FromResult(Success);
         });
         await navigation.SetDeviceConnectedAsync(connected);
@@ -134,7 +224,7 @@ public sealed class PageNavigationTests
         var uploads = new List<(PageViewModel Page, bool Back)>();
         var navigation = new PageNavigation(root, (page, back) =>
         {
-            uploads.Add((page, back));
+            uploads.Add((page.Source, back));
             return Task.FromResult(result);
         });
         await navigation.SetDeviceConnectedAsync(true);
@@ -165,7 +255,7 @@ public sealed class PageNavigationTests
         var uploads = new List<(PageViewModel Page, bool Back)>();
         var navigation = new PageNavigation(root, (page, back) =>
         {
-            uploads.Add((page, back));
+            uploads.Add((page.Source, back));
             return pending.Task;
         });
         await navigation.OpenFolderAsync(folder, "Folder");
@@ -194,7 +284,7 @@ public sealed class PageNavigationTests
         var uploads = new List<(PageViewModel Page, bool Back)>();
         var navigation = new PageNavigation(root, (page, back) =>
         {
-            uploads.Add((page, back));
+            uploads.Add((page.Source, back));
             if (uploads.Count == 3) reconnectStarted.SetResult(true);
             return uploads.Count switch { 1 => Task.FromResult(Success), 2 => openingUpload.Task, _ => reconnectUpload.Task };
         });
@@ -267,6 +357,43 @@ public sealed class PageNavigationTests
         Assert.True(await navigation.GoBackAsync());
         Assert.Same(folder, navigation.SelectedKey);
         Assert.True(navigation.IsEditableKey(folder));
+    }
+
+    [Fact]
+    public async Task ReconnectDuringResetWaitsForResetAndRequiresAllFolderImages()
+    {
+        var root = CreatePage();
+        var folder = AddFolder(root, 1);
+        var uploads = new List<(PageViewModel, bool)>();
+        var result = Success;
+        var navigation = new PageNavigation(root, (page, back) =>
+        {
+            uploads.Add((page.Source, back));
+            return Task.FromResult(result);
+        });
+        await navigation.SetDeviceConnectedAsync(true);
+        Assert.True(await navigation.OpenFolderAsync(folder, "Folder"));
+        uploads.Clear();
+        var pending = new TaskCompletionSource<bool>();
+        var reset = navigation.ResetDeviceAsync(() => pending.Task);
+        Assert.False(navigation.IsSynchronized);
+        Assert.False(await navigation.SynchronizeAsync());
+        Assert.False(await navigation.GoBackAsync());
+        Assert.False(await navigation.ResetDeviceAsync(() => throw new InvalidOperationException()));
+        await navigation.SetDeviceConnectedAsync(false);
+        await navigation.SetDeviceConnectedAsync(true);
+        Assert.Empty(uploads);
+
+        result = new DeviceUploadResult(true, 11);
+        pending.SetResult(true);
+        Assert.True(await reset);
+        Assert.Equal((folder.FolderPage!, true), Assert.Single(uploads));
+        Assert.False(navigation.CanDispatchPadActions);
+        Assert.Null(navigation.CommittedPage);
+        result = Success;
+        Assert.True(await navigation.SynchronizeAsync());
+        Assert.True(navigation.CanDispatchPadActions);
+        Assert.Same(folder.FolderPage, navigation.CommittedPage!.Source);
     }
 
     [Fact]

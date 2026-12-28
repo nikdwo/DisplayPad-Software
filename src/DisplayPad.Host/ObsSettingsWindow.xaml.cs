@@ -54,10 +54,18 @@ public partial class ObsSettingsWindow : Window
         if (!TryReadPort(out int port))
             return;
 
-        _viewModel.ObsHost = HostBox.Text.Trim();
-        _viewModel.ObsPort = port;
-        _viewModel.ObsPassword = PasswordBox.Password;
-        _viewModel.SaveCommand.Execute(null);
+        var result = _viewModel.TrySave(config =>
+        {
+            config.ObsHost = HostBox.Text.Trim();
+            config.ObsPort = port;
+            config.ObsPassword = PasswordBox.Password;
+        });
+        if (!result.Success)
+        {
+            MessageBox.Show(this, _viewModel.StatusMessage, Loc.Get("DlgObsTitle"),
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
         DialogResult = true;
     }
 

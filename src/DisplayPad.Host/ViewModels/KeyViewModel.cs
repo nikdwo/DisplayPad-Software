@@ -55,9 +55,23 @@ public partial class KeyViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(PreviewImage))]
     private LabelPosition _labelPosition = LabelPosition.Bottom;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(EditorAction))]
-    private KeyActionType _actionType = KeyActionType.None;
+    private readonly int _folderDepth;
+    public bool CanCreateFolder => _folderDepth < ConfigValidator.MaximumFolderDepth;
+
+    private KeyActionType _actionType;
+    public KeyActionType ActionType
+    {
+        get => _actionType;
+        set
+        {
+            if (value == KeyActionType.Folder)
+            {
+                if (!CanCreateFolder) return;
+                if (FolderPage is null) EnsureFolderPage(Services.LocalizedNames.Folder(KeyNumber));
+            }
+            if (SetProperty(ref _actionType, value)) OnPropertyChanged(nameof(EditorAction));
+        }
+    }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(MediaCommand))]
@@ -69,7 +83,7 @@ public partial class KeyViewModel : ObservableObject
             ? EditorActionType.Multimedia : (EditorActionType)ActionType;
         set
         {
-            if (!Enum.IsDefined(value)) return;
+            if (!Enum.IsDefined(value) || (value == EditorActionType.Folder && !CanCreateFolder)) return;
             _useMediaEditor = value == EditorActionType.Multimedia;
             if (_useMediaEditor && MediaCommand is null)
                 Hotkey = "MediaPlayPause";
@@ -170,8 +184,9 @@ public partial class KeyViewModel : ObservableObject
         }
     }
 
-    public KeyViewModel(KeyConfig model)
+    public KeyViewModel(KeyConfig model, int folderDepth = 0)
     {
+        _folderDepth = folderDepth;
         KeyIndex = model.KeyIndex;
         Label = model.Label;
         IconPath = model.IconPath;
@@ -179,6 +194,11 @@ public partial class KeyViewModel : ObservableObject
         Bold = model.Bold;
         Italic = model.Italic;
         LabelPosition = model.LabelPosition;
+        if (model.FolderPage != null)
+        {
+            model.FolderPage.EnsureKeys();
+            FolderPage = new PageViewModel(model.FolderPage, _folderDepth + 1);
+        }
         ActionType = model.Action.Type;
         Hotkey = model.Action.Hotkey ?? "";
         _useMediaEditor = ActionType == KeyActionType.Hotkey && MediaCommand is not null;
@@ -193,22 +213,58 @@ public partial class KeyViewModel : ObservableObject
         ObsParameter = model.Action.ObsParameter ?? "";
         ObsParameter2 = model.Action.ObsParameter2 ?? "";
         NvidiaFunction = model.Action.NvidiaFunction ?? "DVRSave";
-        if (model.FolderPage != null)
-        {
-            model.FolderPage.EnsureKeys();
-            FolderPage = new PageViewModel(model.FolderPage);
-        }
     }
 
     public void EnsureFolderPage(string name)
     {
-        if (FolderPage is not null) return;
+        if (FolderPage is not null || !CanCreateFolder) return;
         var page = new PageConfig { Name = name };
         page.EnsureKeys();
-        FolderPage = new PageViewModel(page);
+        FolderPage = new PageViewModel(page, _folderDepth + 1);
     }
 
-    public KeyConfig ToModel() => new()
+    // Keep drafts in the editor. Only the current action belongs in the saved binding.
+    private KeyAction CreateAction(bool forExport)
+    {
+        static string? Value(string text) => string.IsNullOrWhiteSpace(text) ? null : text;
+        var action = new KeyAction { Type = ActionType };
+        switch (ActionType)
+        {
+            case KeyActionType.Hotkey:
+                action.Hotkey = Value(Hotkey);
+                break;
+            case KeyActionType.Command:
+                action.CommandLine = Value(CommandLine);
+                action.WorkingDirectory = Value(WorkingDirectory);
+                break;
+            case KeyActionType.LaunchProgram:
+                action.ProgramPath = Value(ProgramPath);
+                if (!forExport || !IsProgramShortcut)
+                {
+                    action.ProgramArguments = Value(ProgramArguments);
+                    action.WorkingDirectory = Value(WorkingDirectory);
+                }
+                break;
+            case KeyActionType.SwitchPage:
+                action.PageSwitchMode = PageSwitchMode;
+                action.TargetPage = TargetPage;
+                break;
+            case KeyActionType.Obs:
+                action.ObsCommand = ObsCommand;
+                if (ObsCommand is ObsCommand.SetScene or ObsCommand.SetPreviewScene or ObsCommand.ToggleMute
+                    or ObsCommand.TriggerHotkeyByName or ObsCommand.ToggleSceneItem or ObsCommand.ToggleSourceFilter)
+                    action.ObsParameter = Value(ObsParameter);
+                if (ObsCommand is ObsCommand.ToggleSceneItem or ObsCommand.ToggleSourceFilter)
+                    action.ObsParameter2 = Value(ObsParameter2);
+                break;
+            case KeyActionType.Nvidia:
+                action.NvidiaFunction = Value(NvidiaFunction);
+                break;
+        }
+        return action;
+    }
+
+    public KeyConfig ToModel(bool forExport = false) => new()
     {
         KeyIndex = KeyIndex,
         Label = Label,
@@ -218,23 +274,9 @@ public partial class KeyViewModel : ObservableObject
         Italic = Italic,
         LabelPosition = LabelPosition,
         Target = Target,
-        Action = new KeyAction
-        {
-            Type = ActionType,
-            Hotkey = string.IsNullOrWhiteSpace(Hotkey) ? null : Hotkey,
-            CommandLine = string.IsNullOrWhiteSpace(CommandLine) ? null : CommandLine,
-            ProgramPath = string.IsNullOrWhiteSpace(ProgramPath) ? null : ProgramPath,
-            ProgramArguments = string.IsNullOrWhiteSpace(ProgramArguments) ? null : ProgramArguments,
-            WorkingDirectory = string.IsNullOrWhiteSpace(WorkingDirectory) ? null : WorkingDirectory,
-            PageSwitchMode = PageSwitchMode,
-            TargetPage = TargetPage,
-            ObsCommand = ObsCommand,
-            ObsParameter = string.IsNullOrWhiteSpace(ObsParameter) ? null : ObsParameter,
-            ObsParameter2 = string.IsNullOrWhiteSpace(ObsParameter2) ? null : ObsParameter2,
-            NvidiaFunction = string.IsNullOrWhiteSpace(NvidiaFunction) ? null : NvidiaFunction
-        },
+        Action = CreateAction(forExport),
         FolderPage = ActionType == KeyActionType.Folder
-            ? FolderPage?.ToModel()
+            ? FolderPage?.ToModel(forExport)
             : null
     };
 }

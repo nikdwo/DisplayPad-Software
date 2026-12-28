@@ -15,8 +15,11 @@ namespace DisplayPad.Host.ViewModels;
 
 public partial class MainViewModel : ObservableObject, IDisposable
 {
-    private readonly AppConfig _config;
-    private readonly DeviceService _device;
+    private AppConfig _config;
+    private ProfileViewModel[] _savedProfileOrder;
+    private readonly IDeviceService _device;
+    private readonly IConfigRepository _repository;
+    private readonly Dispatcher _ui = Dispatcher.CurrentDispatcher;
     private readonly DeviceUploadCoordinator _uploadCoordinator;
     private readonly ActionDispatcher _dispatcher;
     private readonly ObsService _obsService = new();
@@ -54,13 +57,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public PageViewModel? ActivePage
     {
         get => _activePage;
-        set
-        {
-            if (_initialized && !CanNavigate) return;
-            if (!SetProperty(ref _activePage, value)) return;
-            OnPropertyChanged(nameof(PageIndicator));
-            OnActivePageChanged(value);
-        }
+        set => _ = SetActivePageAsync(value);
     }
 
     public string PageIndicator =>
@@ -178,9 +175,26 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public string AppVersion { get; } = ProductVersion.FromAssembly(Assembly.GetExecutingAssembly());
 
-    public MainViewModel(AppConfig config)
+    public MainViewModel(AppConfig config) : this(config, new DeviceService(),
+        new ConfigRepository(ConfigStore.ConfigPath, new HostConfigNameProvider()))
+    {
+        if (_device.TryFindDevice())
+            _ = SetDeviceConnectedAsync(true);
+        else
+            DeviceStatusText = Loc.Get("MsgDeviceNotFound");
+
+        _pingTimer.Start();
+        _ = RefreshAgentStatusAsync();
+        RefreshBaseCampStatus();
+        _ = RefreshObsStatusAsync();
+        if (ConfigStore.LastLoadWarning is not null)
+            StatusMessage = OperationText.Format(ConfigStore.LastLoadWarning);
+    }
+
+    internal MainViewModel(AppConfig config, IDeviceService device, IConfigRepository repository)
     {
         _config = config;
+        _repository = repository;
         _agentHost = _config.AgentHost;
         _agentPort = _config.AgentPort;
         _agentToken = _config.AgentToken;
@@ -194,6 +208,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         foreach (var profileConfig in _config.Profiles)
             Profiles.Add(new ProfileViewModel(profileConfig));
+        _savedProfileOrder = Profiles.ToArray();
 
         // OnActiveProfileChanged prüft _initialized, daher ist der Property-Setter hier sicher
         ActiveProfile = Profiles[_config.ActiveProfileIndex];
@@ -204,26 +219,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _dispatcher = new ActionDispatcher();
         _dispatcher.Configure(_agentHost, _agentPort, _agentToken, _agentCertificateFingerprint);
 
-        _device = new DeviceService(_config.KeyMatrixMap);
+        _device = device;
         _uploadCoordinator = new DeviceUploadCoordinator(_device);
         _device.PlugChanged += connected => RunOnUi(() => _ = SetDeviceConnectedAsync(connected));
-        _device.RawKeyPressed += matrix => RunOnUi(() =>
-        {
-            if (LearnModeActive && CanEdit)
-                HandleLearnPress(matrix);
-            else if (_navigation.CanDispatchPadActions)
-                StatusMessage = string.Format(Loc.Get("MsgKeyPressed"), matrix);
-        });
-        _device.KeyPressed += index => RunOnUi(() => OnPadKeyPressed(index));
-
-        if (_device.TryFindDevice())
-        {
-            _ = SetDeviceConnectedAsync(true);
-        }
-        else
-        {
-            DeviceStatusText = Loc.Get("MsgDeviceNotFound");
-        }
+        _device.RawKeyPressed += matrix => RunOnUi(() => OnPadKeyPressed(matrix));
 
         _pingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _pingTimer.Tick += async (_, _) =>
@@ -238,14 +237,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
             finally { _statusRefreshInProgress = false; }
         };
-        _pingTimer.Start();
-        _ = RefreshAgentStatusAsync();
-        RefreshBaseCampStatus();
-        _ = RefreshObsStatusAsync();
-
         _initialized = true;
-        if (ConfigStore.LastLoadWarning is not null)
-            StatusMessage = OperationText.Format(ConfigStore.LastLoadWarning);
     }
 
     private async Task SetDeviceConnectedAsync(bool connected)
@@ -274,13 +266,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Loc.Switch(value);
         _backButtonImage = null;
         OnPropertyChanged(nameof(BackButtonImage));
-        _config.Language = value;
-        try
-        {
-            ConfigStore.Save(_config, new HostConfigNameProvider());
+        if (TrySaveAppearance(value, Theme))
             StatusMessage = Loc.Get("MsgLanguageChanged");
-        }
-        catch (Exception ex) { StatusMessage = OperationText.Format(OperationText.FromException(ex)); }
         OnPropertyChanged(nameof(EditorBreadcrumb));
         DeviceStatusText = !DeviceConnected ? Loc.Get("MsgDeviceDisconnected")
             : _navigation.IsSynchronized ? Loc.Get("MsgDeviceConnected") : Loc.Get("MsgDeviceNeedsUpload");
@@ -292,13 +279,27 @@ public partial class MainViewModel : ObservableObject, IDisposable
     partial void OnThemeChanged(string value)
     {
         AppTheme.Switch(value);
-        _config.Theme = value;
+        if (TrySaveAppearance(Language, value))
+            StatusMessage = Loc.Get("MsgThemeChanged");
+    }
+
+    internal bool TrySaveAppearance(string language, string theme)
+    {
+        // Appearance changes must neither publish draft edits nor use their profile indices.
+        int savedIndex = Array.IndexOf(_savedProfileOrder, ActiveProfile);
+        if (savedIndex >= 0) _config.ActiveProfileIndex = savedIndex;
+        _config.Language = language;
+        _config.Theme = theme;
         try
         {
-            ConfigStore.Save(_config, new HostConfigNameProvider());
-            StatusMessage = Loc.Get("MsgThemeChanged");
+            _repository.Save(_config);
+            return true;
         }
-        catch (Exception ex) { StatusMessage = OperationText.Format(OperationText.FromException(ex)); }
+        catch (Exception ex)
+        {
+            StatusMessage = OperationText.Format(OperationText.FromException(ex));
+            return false;
+        }
     }
 
     [RelayCommand]
@@ -357,10 +358,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         LearnModeActive = false;
-        _config.KeyMatrixMap = (int[])_learnCodes.Clone();
-        _device.KeyMatrixMap = _config.KeyMatrixMap;
-        Save();
-        StatusMessage = Loc.Get("MsgLearnDone");
+        if (TrySave(config => config.KeyMatrixMap = (int[])_learnCodes.Clone()).Success)
+            StatusMessage = Loc.Get("MsgLearnDone");
     }
 
     private void RefreshBaseCampStatus()
@@ -397,45 +396,68 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         var scenes = await Task.Run(_obsService.GetSceneNames);
         var inputs = await Task.Run(_obsService.GetInputNames);
+        UpdateObsChoices(scenes, inputs);
+    }
+
+    internal void UpdateObsChoices(IReadOnlyList<string> scenes, IReadOnlyList<string> inputs)
+    {
+        // An editable WPF ComboBox writes an empty string back when its selection disappears.
+        var key = SelectedKey;
+        var parameter = key.ObsParameter;
         SyncCollection(ObsSceneNames, scenes);
         SyncCollection(ObsInputNames, inputs);
+        if (key.ObsParameter != parameter) key.ObsParameter = parameter;
     }
 
-    private static void SyncCollection(ObservableCollection<string> target, List<string> source)
+    private static void SyncCollection(ObservableCollection<string> target, IReadOnlyList<string> source)
     {
-        if (target.SequenceEqual(source))
-            return;
-        target.Clear();
-        foreach (var item in source)
-            target.Add(item);
+        for (int i = 0; i < source.Count; i++)
+        {
+            if (i < target.Count && target[i] == source[i]) continue;
+            int existing = target.IndexOf(source[i]);
+            if (existing > i) target.Move(existing, i);
+            else target.Insert(i, source[i]);
+        }
+        while (target.Count > source.Count) target.RemoveAt(target.Count - 1);
     }
 
-    private static void RunOnUi(Action action) =>
-        Application.Current.Dispatcher.BeginInvoke(action);
+    private void RunOnUi(Action action) => _ui.BeginInvoke(action);
 
     private void OnActiveProfileChanged(ProfileViewModel? value)
     {
         if (!_initialized || value is null)
             return;
 
-        _config.ActiveProfileIndex = Profiles.IndexOf(value);
         StatusMessage = string.Format(Loc.Get("MsgProfileActive"), value.Name);
         ActivePage = value.Pages.FirstOrDefault();
     }
 
-    private void OnActivePageChanged(PageViewModel? value)
+    private Task SetActivePageAsync(PageViewModel? value)
     {
-        if (!_initialized || value is null)
-            return;
+        if (_initialized && !CanNavigate) return Task.CompletedTask;
+        if (!SetProperty(ref _activePage, value, nameof(ActivePage))) return Task.CompletedTask;
+        OnPropertyChanged(nameof(PageIndicator));
+        if (!_initialized || value is null) return Task.CompletedTask;
 
         StatusMessage = string.Format(Loc.Get("MsgPageActive"), value.Name);
-        _ = _navigation.SelectRootAsync(value);
+        return _navigation.SelectRootAsync(value);
     }
 
-    private async void OnPadKeyPressed(int index)
+    private async void OnPadKeyPressed(int matrix)
     {
-        if (LearnModeActive || !_navigation.CanDispatchPadActions || _uploadCoordinator.IsBlocked)
+        if (_disposed) return;
+        // Consume the entire press, including the one that completes learning.
+        if (LearnModeActive)
+        {
+            if (CanEdit) HandleLearnPress(matrix);
             return;
+        }
+        if (_navigation.CommittedPage is not { } page || _uploadCoordinator.IsBlocked)
+            return;
+
+        StatusMessage = string.Format(Loc.Get("MsgKeyPressed"), matrix);
+        int index = Array.IndexOf(_config.KeyMatrixMap, matrix);
+        if (index < 0) return;
 
         if (InFolderEditor && index == AppConfig.FolderBackKeyIndex)
         {
@@ -443,36 +465,37 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var key = EditorPage.Keys.FirstOrDefault(k => k.KeyIndex == index);
-        if (key is null)
-            return;
-
+        var (binding, key) = page.KeyAt(index);
         key.IsPressed = true;
         _ = Task.Delay(250).ContinueWith(_ => RunOnUi(() => key.IsPressed = false));
 
-        await ExecuteKeyAsync(key, string.Format(Loc.Get("ActionSourceKey"), index + 1));
-    }
-
-    private async Task ExecuteKeyAsync(KeyViewModel key, string sourceLabel)
-    {
-        if (key.ActionType == KeyActionType.None)
-            return;
-
-        if (key.ActionType == KeyActionType.Folder)
+        if (binding.Action.Type == KeyActionType.Folder)
         {
+            // A replaced folder no longer belongs to the saved tree. Don't edit its discarded contents.
+            if (key.ActionType != KeyActionType.Folder)
+            {
+                StatusMessage = Loc.Get("MsgDeviceNeedsUpload");
+                return;
+            }
             await OpenFolderAsync(key);
             return;
         }
+        await ExecuteKeyAsync(binding, string.Format(Loc.Get("ActionSourceKey"), index + 1));
+    }
 
-        var action = key.ToModel().Action;
+    private async Task ExecuteKeyAsync(KeyConfig key, string sourceLabel)
+    {
+        var action = key.Action;
+        if (action.Type == KeyActionType.None)
+            return;
 
-        if (key.ActionType == KeyActionType.SwitchPage)
+        if (action.Type == KeyActionType.SwitchPage)
         {
             SwitchPage(action);
             return;
         }
 
-        if (key.ActionType == KeyActionType.Obs)
+        if (action.Type == KeyActionType.Obs)
         {
             OperationResult obsResult = await Task.Run(() => _obsService.Execute(action));
             StatusMessage = obsResult.Success
@@ -482,7 +505,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (key.ActionType == KeyActionType.Nvidia)
+        if (action.Type == KeyActionType.Nvidia)
         {
             OperationResult nvResult = await Task.Run(() => NvidiaOverlayService.Execute(action.NvidiaFunction));
             StatusMessage = nvResult.Success
@@ -526,6 +549,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private void SwitchPage(KeyAction action)
     {
         if (!CanNavigate) return;
+        if (action.PageSwitchMode == PageSwitchMode.GoTo &&
+            (action.TargetPage < 1 || action.TargetPage > Pages.Count))
+        {
+            StatusMessage = string.Format(Loc.Get("MsgInvalidPageTarget"), action.TargetPage, Pages.Count);
+            return;
+        }
         if (Pages.Count < 2 && action.PageSwitchMode != PageSwitchMode.GoTo)
         {
             StatusMessage = Loc.Get("MsgOnePage");
@@ -537,7 +566,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             PageSwitchMode.Next => (current + 1) % Pages.Count,
             PageSwitchMode.Previous => (current - 1 + Pages.Count) % Pages.Count,
-            PageSwitchMode.GoTo => Math.Clamp(action.TargetPage, 1, Pages.Count) - 1,
+            PageSwitchMode.GoTo => action.TargetPage - 1,
             _ => current
         };
 
@@ -558,27 +587,51 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void Save()
+    private void Save() => TrySave();
+
+    internal OperationResult TrySave(Action<AppConfig>? edit = null)
     {
         try
         {
-            _config.AgentHost = AgentHost;
-            _config.AgentPort = AgentPort;
-            _config.AgentToken = AgentToken;
-            _config.AgentCertificateFingerprint = AgentCertificateFingerprint;
-            _config.ObsHost = ObsHost;
-            _config.ObsPort = ObsPort;
-            _config.ObsPassword = ObsPassword;
-            _config.Profiles = Profiles.Select(p => p.ToModel()).ToList();
-            _config.ActiveProfileIndex = Math.Max(0, Profiles.IndexOf(ActiveProfile!));
-            ConfigStore.Save(_config, new HostConfigNameProvider());
+            // A rejected edit must not change the live connections, key map or last saved profiles.
+            var candidate = new AppConfig
+            {
+                AgentHost = AgentHost,
+                AgentPort = AgentPort,
+                AgentToken = AgentToken,
+                AgentCertificateFingerprint = AgentCertificateFingerprint,
+                ObsHost = ObsHost,
+                ObsPort = ObsPort,
+                ObsPassword = ObsPassword,
+                KeyMatrixMap = (int[])_config.KeyMatrixMap.Clone(),
+                UploadButtonIndexBase = _config.UploadButtonIndexBase,
+                AutoApEnable = _config.AutoApEnable,
+                Language = Language,
+                Theme = Theme,
+                Profiles = Profiles.Select(p => p.ToModel()).ToList(),
+                ActiveProfileIndex = Math.Max(0, Profiles.IndexOf(ActiveProfile!))
+            };
+            edit?.Invoke(candidate);
+            _repository.Save(candidate);
+            _config = candidate;
+            _savedProfileOrder = Profiles.ToArray();
+            AgentHost = candidate.AgentHost;
+            AgentPort = candidate.AgentPort;
+            AgentToken = candidate.AgentToken;
+            AgentCertificateFingerprint = candidate.AgentCertificateFingerprint;
+            ObsHost = candidate.ObsHost;
+            ObsPort = candidate.ObsPort;
+            ObsPassword = candidate.ObsPassword;
             _dispatcher.Configure(AgentHost, AgentPort, AgentToken, AgentCertificateFingerprint);
             _obsService.Configure(ObsHost, ObsPort, ObsPassword);
             StatusMessage = Loc.Get("MsgSaved");
+            return OperationResult.Ok();
         }
         catch (Exception ex)
         {
-            StatusMessage = OperationText.Format(OperationText.FromException(ex));
+            var error = OperationText.FromException(ex);
+            StatusMessage = OperationText.Format(error);
+            return error;
         }
     }
 
@@ -587,14 +640,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public bool MoveProfile(ProfileViewModel source, int insertionIndex)
     {
         if (!CanNavigate || !ListReorder.Move(Profiles, source, insertionIndex)) return false;
-        _config.ActiveProfileIndex = Math.Max(0, Profiles.IndexOf(ActiveProfile!));
         StatusMessage = Loc.Get("MsgListReordered");
         return true;
     }
 
     public bool MovePage(PageViewModel source, int insertionIndex)
     {
-        if (!CanNavigate || ActiveProfile is null || !ActiveProfile.MovePage(source, insertionIndex)) return false;
+        if (!CanNavigate || ActiveProfile is null ||
+            !ActiveProfile.MovePage(source, insertionIndex, _navigation.CommittedPage?.Snapshot)) return false;
         OnPropertyChanged(nameof(PageIndicator));
         StatusMessage = Loc.Get("MsgListReordered");
         return true;
@@ -675,7 +728,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
-            File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(ActiveProfile.ToModel(), _jsonOptions));
+            File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(ActiveProfile.ToModel(forExport: true), _jsonOptions));
             StatusMessage = Loc.Get("MsgProfileExported");
         }
         catch (Exception ex) { StatusMessage = OperationText.Format(OperationText.FromException(ex)); }
@@ -754,7 +807,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private void RemovePage()
+    private async Task RemovePageAsync()
     {
         if (!CanNavigate) return;
         if (ActivePage is null || Pages.Count <= 1)
@@ -763,11 +816,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var toRemove = ActivePage;
-        int index = Pages.IndexOf(toRemove);
-        ActivePage = Pages[index == 0 ? 1 : index - 1];
-        ActiveProfile!.Pages.Remove(toRemove);
-        OnPropertyChanged(nameof(PageIndicator));
+        int index = Pages.IndexOf(ActivePage);
+        var replacement = Pages[index == 0 ? 1 : index - 1];
+        // The replacement's upload takes a snapshot immediately, so remap all jumps first.
+        int disabled = ActiveProfile!.RemovePage(ActivePage);
+        await SetActivePageAsync(replacement);
+        if (disabled > 0)
+            StatusMessage = string.Format(Loc.Get("MsgPageJumpsDisabled"), disabled) + " " + StatusMessage;
     }
 
     [RelayCommand]
@@ -786,7 +841,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
-            File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(ActivePage.ToModel(), _jsonOptions));
+            File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(ActivePage.ToModel(forExport: true), _jsonOptions));
             StatusMessage = Loc.Get("MsgPageExported");
         }
         catch (Exception ex) { StatusMessage = OperationText.Format(OperationText.FromException(ex)); }
@@ -860,8 +915,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task UploadToDeviceAsync()
     {
-        if (!CanNavigate) return;
-        Save();
+        if (!CanNavigate || !TrySave().Success) return;
         if (DeviceConnected)
             await _navigation.SynchronizeAsync();
         else if (_device.TryFindDevice())
@@ -870,7 +924,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             StatusMessage = Loc.Get("MsgNoDeviceUpload");
     }
 
-    private async Task<DeviceUploadResult> UploadPageToDeviceAsync(PageViewModel page, bool renderBackButton)
+    private async Task<DeviceUploadResult> UploadPageToDeviceAsync(PadPage page, bool renderBackButton)
     {
         try
         {
@@ -886,10 +940,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
 
             StatusMessage = Loc.Get("MsgUploading");
-            var result = await _uploadCoordinator.UploadLatestAsync(page.ToModel(), renderBackButton,
+            var result = await _uploadCoordinator.UploadLatestAsync(page.Snapshot, renderBackButton,
                 _config.UploadButtonIndexBase, Loc.Get("LabelBack"));
             if (result.Success)
-                StatusMessage = string.Format(Loc.Get("MsgUploadDone"), page.Name, result.UploadedKeys);
+                StatusMessage = string.Format(Loc.Get("MsgUploadDone"), page.Snapshot.Name, result.UploadedKeys);
             else if (result.Error != DeviceUploadError.Superseded)
             {
                 StatusMessage = result.Error switch
@@ -935,19 +989,32 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private async Task ResetStoredMappingsAsync()
-    {
-        if (!CanNavigate) return;
-        var answer = MessageBox.Show(
+    private Task ResetStoredMappingsAsync() => RequestMappingResetAsync(() =>
+        MessageBox.Show(
             Loc.Get("MsgBoxResetText"),
             Loc.Get("MsgBoxResetTitle"),
-            MessageBoxButton.YesNo, MessageBoxImage.Warning);
-        if (answer != MessageBoxResult.Yes || !CanNavigate)
-            return;
+            MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes);
 
-        StatusMessage = Loc.Get("MsgResetting");
-        bool ok = await Task.Run(_device.ResetStoredMappings);
-        StatusMessage = ok ? Loc.Get("MsgResetOk") : Loc.Get("MsgResetFail");
+    internal Task RequestMappingResetAsync(Func<bool> confirm)
+    {
+        if (_disposed || !CanNavigate || !confirm()) return Task.CompletedTask;
+        // The confirmation dialog can process device events and start a transfer.
+        if (_disposed || !CanNavigate) return Task.CompletedTask;
+        return _navigation.ResetDeviceAsync(async () =>
+        {
+            StatusMessage = Loc.Get("MsgResetting");
+            try
+            {
+                bool ok = await _uploadCoordinator.ResetStoredMappingsAsync();
+                StatusMessage = ok ? Loc.Get("MsgResetOk") : Loc.Get("MsgResetFail");
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = string.Format(Loc.Get("ErrorWithTechnicalDetail"), Loc.Get("MsgResetFail"), ex.Message);
+                return false;
+            }
+        });
     }
 
     [RelayCommand]
@@ -1031,7 +1098,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             return;
 
         _dispatcher.Configure(AgentHost, AgentPort, AgentToken, AgentCertificateFingerprint);
-        await ExecuteKeyAsync(SelectedKey, Loc.Get("ActionSourceTest"));
+        await ExecuteKeyAsync(SelectedKey.ToModel(), Loc.Get("ActionSourceTest"));
     }
 
     private async Task OpenFolderAsync(KeyViewModel key)

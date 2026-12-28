@@ -11,11 +11,11 @@ public partial class PageViewModel : ObservableObject
 
     public ObservableCollection<KeyViewModel> Keys { get; } = new();
 
-    public PageViewModel(PageConfig model)
+    public PageViewModel(PageConfig model, int folderDepth = 0)
     {
         _name = model.Name;
         foreach (var key in model.Keys)
-            Keys.Add(new KeyViewModel(key));
+            Keys.Add(new KeyViewModel(key, folderDepth));
     }
 
     public bool CanMoveKey(KeyViewModel source, KeyViewModel target, bool isFolder) =>
@@ -37,9 +37,9 @@ public partial class PageViewModel : ObservableObject
         return true;
     }
 
-    public PageConfig ToModel() => new()
+    public PageConfig ToModel(bool forExport = false) => new()
     {
         Name = Name,
-        Keys = Keys.Select(k => k.ToModel()).ToList()
+        Keys = Keys.Select(k => k.ToModel(forExport)).ToList()
     };
 }

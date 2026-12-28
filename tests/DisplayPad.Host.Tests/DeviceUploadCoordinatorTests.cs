@@ -40,9 +40,7 @@ public sealed class DeviceUploadCoordinatorTests
     private sealed class FakeDeviceService : IDeviceService
     {
         public event Action<int>? RawKeyPressed { add { } remove { } }
-        public event Action<int>? KeyPressed { add { } remove { } }
         public event Action<bool>? PlugChanged { add { } remove { } }
-        public int[] KeyMatrixMap { get; set; } = Enumerable.Range(0, 12).ToArray();
         public bool IsConnected => true;
         public bool FailAllUploads { get; set; }
         public List<int> UploadedIndices { get; } = new();

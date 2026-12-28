@@ -34,6 +34,15 @@ public sealed class DeviceUploadCoordinator
 
     public DeviceUploadCoordinator(IDeviceService device) => _device = device;
 
+    // PageNavigation serializes this with uploads. A later failed transfer must
+    // never restore pictures from before the reset, even after partial success.
+    internal Task<bool> ResetStoredMappingsAsync()
+    {
+        _committedPage = null;
+        _committedBackButton = false;
+        return Task.Run(_device.ResetStoredMappings);
+    }
+
     public async Task<DeviceUploadResult> UploadLatestAsync(PageConfig page, bool backButton, int indexBase, string backLabel)
     {
         var completion = new TaskCompletionSource<DeviceUploadResult>(TaskCreationOptions.RunContinuationsAsynchronously);

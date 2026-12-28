@@ -62,7 +62,9 @@ public enum OperationErrorCode
     ProgramWorkingDirectoryInvalid,
     ProgramStartBlocked,
     ProgramStartFailed,
-    AgentProgramUpdateRequired
+    AgentProgramUpdateRequired,
+    RemoteConnectionChanged,
+    RemoteInvalidAddress
 }
 
 public sealed record OperationResult(

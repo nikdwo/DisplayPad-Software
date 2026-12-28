@@ -43,18 +43,21 @@ public static class BaseCampManager
         }
     }
 
-    public static OperationResult Disable()
+    public static OperationResult Disable() => DisableCore(RunElevated, GetStatus);
+
+    internal static OperationResult DisableCore(Func<string, OperationResult> runElevated, Func<BaseCampStatus> getStatus)
     {
-        var error = RunElevated(
-            $"Stop-Service -Name {ServiceName} -Force; " +
-            $"Set-Service -Name {ServiceName} -StartupType Disabled; " +
-            "Stop-Process -Name MountainDisplayPadWorker -Force -ErrorAction SilentlyContinue; " +
-            "Stop-Process -Name 'BaseCamp.Service' -Force -ErrorAction SilentlyContinue");
-        if (!error.Success) return error;
-        var status = GetStatus();
-        return status.IsConflict || status.StartType != "Disabled"
-            ? OperationResult.Fail(OperationErrorCode.BaseCampDesiredStateNotReached)
-            : OperationResult.Ok();
+        // Stopping the service can already have removed both processes. Their absence is success.
+        var result = runElevated(
+            $"Stop-Service -Name {ServiceName} -Force -ErrorAction Stop; " +
+            $"Set-Service -Name {ServiceName} -StartupType Disabled -ErrorAction Stop; " +
+            "Get-Process -Name 'MountainDisplayPadWorker','BaseCamp.Service' -ErrorAction SilentlyContinue | " +
+            "Stop-Process -Force -ErrorAction SilentlyContinue; exit 0");
+        if (!result.Success && result.ErrorCode != OperationErrorCode.AdminProcessExitCode) return result;
+        var status = getStatus();
+        if (status.State == BaseCampState.Stopped && status.StartType == "Disabled" && !status.WorkerRunning)
+            return OperationResult.Ok();
+        return result.Success ? OperationResult.Fail(OperationErrorCode.BaseCampDesiredStateNotReached) : result;
     }
 
     public static OperationResult Enable()

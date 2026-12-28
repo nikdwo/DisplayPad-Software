@@ -26,11 +26,26 @@ public partial class RemoteSettingsWindow : Window
             return;
         }
 
-        _viewModel.AgentHost = HostBox.Text.Trim();
-        _viewModel.AgentPort = port;
-        _viewModel.AgentToken = TokenBox.Text.Trim();
-        _viewModel.AgentCertificateFingerprint = FingerprintBox.Text.Trim();
-        _viewModel.SaveCommand.Execute(null);
+        if (!ActionDispatcher.TryGetAddress(HostBox.Text, port, out var address))
+        {
+            MessageBox.Show(Loc.Get("ErrorRemoteInvalidAddress"), Loc.Get("MsgRemoteTitle"),
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var result = _viewModel.TrySave(config =>
+        {
+            config.AgentHost = address.Host;
+            config.AgentPort = port;
+            config.AgentToken = TokenBox.Text.Trim();
+            config.AgentCertificateFingerprint = FingerprintBox.Text.Trim();
+        });
+        if (!result.Success)
+        {
+            MessageBox.Show(this, _viewModel.StatusMessage, Loc.Get("MsgRemoteTitle"),
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
         DialogResult = true;
     }
 

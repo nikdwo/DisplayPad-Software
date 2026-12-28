@@ -257,6 +257,8 @@
     <s:String x:Key="MsgObsDisconnected">OBS: nicht verbunden</s:String>
     <s:String x:Key="MsgOnePage">Nur eine Seite vorhanden.</s:String>
     <s:String x:Key="MsgLastPage">Die letzte Seite kann nicht gelöscht werden.</s:String>
+    <s:String x:Key="MsgPageJumpsDisabled">{0} Seitenwechsel zur gelöschten Seite deaktiviert.</s:String>
+    <s:String x:Key="MsgInvalidPageTarget">Seite {0} existiert nicht. Wähle eine Seitennummer von 1 bis {1}.</s:String>
     <s:String x:Key="MsgLastProfile">Das letzte Profil kann nicht gelöscht werden.</s:String>
     <s:String x:Key="MsgPageActive">Aktive Seite: {0}</s:String>
     <s:String x:Key="MsgProfileActive">Aktives Profil: {0}</s:String>
@@ -277,8 +279,8 @@
     <s:String x:Key="MsgBCEnabled">Base-Camp-Dienst aktiviert und gestartet.</s:String>
     <s:String x:Key="MsgBCEnableFail">Base Camp aktivieren fehlgeschlagen: {0}</s:String>
     <s:String x:Key="MsgResetting">Setze Pad-Belegung zurück…</s:String>
-    <s:String x:Key="MsgResetOk">Alte Belegung im Pad gelöscht. Jetzt „Auf Gerät übertragen" für die neuen Icons.</s:String>
-    <s:String x:Key="MsgResetFail">Zurücksetzen fehlgeschlagen – ist das Pad verbunden?</s:String>
+    <s:String x:Key="MsgResetOk">Alte Belegung gelöscht. „Auf Gerät übertragen“ aktiviert die Tasten wieder.</s:String>
+    <s:String x:Key="MsgResetFail">Zurücksetzen fehlgeschlagen. Verbindung prüfen und die Tastenbelegung erneut übertragen.</s:String>
     <s:String x:Key="MsgNoAction">Keine Aktion zum Testen konfiguriert.</s:String>
     <s:String x:Key="MsgOBSDone">OBS-Befehl ausgeführt</s:String>
     <s:String x:Key="MsgOBSError">OBS-Fehler – {0}</s:String>
@@ -369,6 +371,8 @@ Danach führt das Pad keine alten Befehle mehr selbstständig aus. Fortfahren?</
     <s:String x:Key="ErrorAdminProcessExitCode">Der Administrationsprozess wurde mit Exitcode {0} beendet.</s:String>
     <s:String x:Key="ErrorAdminRightsDenied">Der Vorgang wurde abgebrochen, weil keine Administratorrechte erteilt wurden.</s:String>
     <s:String x:Key="ErrorRemoteMissingFingerprint">Ein gültiger SHA-256-Zertifikatfingerabdruck fehlt.</s:String>
+    <s:String x:Key="ErrorRemoteConnectionChanged">Die Agent-Verbindung wurde während des Auftrags geändert. Prüfe den Zielrechner und den Ausführungsstatus.</s:String>
+    <s:String x:Key="ErrorRemoteInvalidAddress">Gib einen gültigen Rechnernamen oder eine IP-Adresse ein. Eine mitkopierte Portnummer muss mit dem Portfeld übereinstimmen.</s:String>
     <s:String x:Key="ErrorRemoteHttpError">Der Agent antwortete mit HTTP {0}.</s:String>
     <s:String x:Key="ErrorRemoteNetworkError">Der Agent ist wegen eines Netzwerkfehlers nicht erreichbar.</s:String>
     <s:String x:Key="ErrorAgentTooManyAuthenticationFailures">Zu viele fehlgeschlagene Anmeldungen.</s:String>

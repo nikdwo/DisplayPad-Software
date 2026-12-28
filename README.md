@@ -42,8 +42,8 @@ Für die lokale Entwicklung reicht weiterhin `dotnet build DisplayPadRemote.sln`
    - **Ausführen auf:** Hauptrechner (dieser PC), Zweitrechner oder Beiden, in dieser Reihenfolge. Für neue Belegungen und bisher unbelegte Tasten ist der Hauptrechner voreingestellt; bestehende Aktionen behalten ihr gespeichertes Ziel. Für rein lokale Tasten ist kein Agent nötig.
    - **Seite wechseln:** schaltet zur nächsten/vorherigen/einer bestimmten Seite (mit Wrap-around).
 5. **Seiten:** Unter „Tastenbelegung" in der Seitenleiste neben dem Raster auswählen. Darunter lassen sich Seiten anlegen („+"), umbenennen, löschen („–"), kopieren und importieren/exportieren. Das Raster zeigt immer die aktive Seite bzw. den geöffneten Ordner. Wird eine Seitenwechsel-Taste am Pad gedrückt, überträgt die App automatisch die Icons der neuen Seite aufs Pad.
-6. „Aktion jetzt testen" führt die Aktion des ausgewählten Eintrags sofort aus.
-7. „Speichern" schreibt die Konfiguration, „Auf Gerät übertragen" rendert Icons + Beschriftungen der aktiven Seite und lädt sie auf die Pad-Tasten (alle 12, leere Tasten werden schwarz).
+6. „Aktion jetzt testen“ führt die ausgewählte Aktion mit den aktuellen Einstellungen im Editor aus.
+7. „Speichern“ schreibt die Konfiguration. „Auf Gerät übertragen“ speichert zuerst und lädt bei Erfolg die Bilder und Beschriftungen aller zwölf Tasten der aktiven Seite auf das Pad. Leere Tasten werden schwarz. Für Tastendrücke am Pad gelten die Aktionen und Ausführungsziele der letzten vollständig übertragenen Ansicht. Wurde ein angezeigter Ordner im Editor durch eine andere Aktion ersetzt, fordert die App beim Tastendruck zur erneuten Übertragung auf.
 
 Host-Konfiguration: `%AppData%\DisplayPadRemote\config.json`. Agent-Konfiguration, Zertifikat und Logs: `%LocalAppData%\DisplayPadRemote\Agent`. Agent-Token und OBS-Passwort werden mit Windows DPAPI für den aktuellen Benutzer geschützt gespeichert.
 
@@ -58,6 +58,8 @@ Die lokale Programmliste liest Startmenü-Verknüpfungen mit vorhandenem EXE-Zie
 EXE, Fenster und Taskleiste verwenden das Pad-Symbol ohne Statuskreis. Im Infobereich neben der Uhr zeigt dasselbe Motiv einen weißen Rand mit grünem Kreis bei verbundenem DisplayPad und rotem Kreis ohne Verbindung; der Tooltip nennt den Zustand in der gewählten Sprache. Der Kreis zeigt die Geräteverbindung, unabhängig von Bildübertragung, Agent und OBS, und wird auch bei ausgeblendetem Fenster aktualisiert.
 
 Profile und Seiten lassen sich in ihren Listen mit gedrückter linker Maustaste umordnen. Die gelbe Linie zeigt die Einfügeposition; an den Listenrändern wird bei Bedarf gescrollt. Die aktuelle Auswahl und geöffnete Ordner bleiben erhalten. Direkte Seitenwechsel folgen weiterhin derselben Zielseite, „Nächste/Vorherige Seite“ dagegen der neuen Reihenfolge. „Speichern“ sichert die Reihenfolge. Während Übertragungen und im Zuordnungsmodus ist das Umordnen gesperrt.
+
+Beim Löschen einer Seite passt die App die Nummern direkter Sprungziele im gesamten Profil einschließlich aller Unterordner an. Tasten, die zur gelöschten Seite führten, wechseln zu „Keine Aktion“. Bild und Beschriftung bleiben erhalten. Die Statuszeile zeigt die Anzahl deaktivierter Seitenwechsel. Bei einer ungültigen Zielnummer meldet die App den Fehler beim Tastendruck oder beim Testen und bleibt in der aktuellen Ansicht.
 
 Der Aufbau orientiert sich an der [offiziellen DisplayPad-Ansicht von MOUNTAIN Base Camp](https://mountain.gg/start/keybindings-displaypad): Navigation links, Seiten daneben, Geräteansicht rechts und Tasteneditor darunter. „Profile" enthält Profilverwaltung und Import/Export; das aktive Profil lässt sich auch oben rechts wechseln. „Dienste" bündelt Remote, OBS und Base Camp. „Einstellungen" enthält Gerätezuordnung, Zurücksetzen der alten Belegung, Autostart, Sprache und Design. Speichern und Übertragen sind in der Fußleiste erreichbar.
 
@@ -90,7 +92,7 @@ Das Pad führt seine Belegung **aus dem eigenen Flash-Speicher** aus — alte Ba
 
 Lösung in der Host-App:
 1. **„Dienste" → „Base Camp deaktivieren"**: stoppt den Dienst und stellt den Starttyp auf „Deaktiviert" (Admin-Prompt). Der Statuspunkt zeigt Orange bei Konflikt, Grün wenn Ruhe ist. **„Base Camp aktivieren"** macht alles rückgängig.
-2. **„Einstellungen" → „Alte Belegung löschen…"**: setzt die im Pad gespeicherte Tastenbelegung auf Werksstandard zurück und löscht die alten Tastenbilder — danach führt das Pad keine Base-Camp-Makros mehr selbst aus.
+2. **„Einstellungen“ → „Alte Belegung löschen…“** setzt die im Pad gespeicherte Tastenbelegung auf Werksstandard zurück und löscht die alten Tastenbilder. Nach der Bestätigung sperrt der Host Pad-Aktionen, auch wenn der Vorgang nur teilweise gelingt. Mit „Auf Gerät übertragen“ lädst du die aktuelle Ansicht erneut. Erst nach vollständiger Übertragung aller zwölf Bilder sind die Aktionen wieder aktiv.
 3. Zusätzlich übernimmt die App beim Verbinden automatisch die Software-Kontrolle über das Pad (SDK `APEnable`; abschaltbar über `AutoApEnable` in der config.json).
 
 Manuell per PowerShell (Admin): `Stop-Service BaseCampService; Set-Service BaseCampService -StartupType Disabled` bzw. zurück mit `Set-Service BaseCampService -StartupType Automatic; Start-Service BaseCampService`.
@@ -105,7 +107,7 @@ Manuell per PowerShell (Admin): `Stop-Service BaseCampService; Set-Service BaseC
 - Der Agent akzeptiert remote ausschließlich `Hotkey`, `Command` und `LaunchProgram`, maximal 64 KiB pro Anfrage. Fehlanmeldungen werden pro Quelladresse begrenzt; Tokens, Passwörter, Programmpfade und vollständige Befehle werden nicht protokolliert.
 - **Token rotieren:** Agent-Tray → „Token rotieren". Anschließend das kopierte neue Token im Host speichern. Das alte Token ist sofort ungültig.
 - **Zertifikatswechsel:** Ändert sich der im Tray kopierte Fingerabdruck unerwartet, nicht einfach übernehmen. Zuerst auf dem Agent-Rechner prüfen, warum `agent.pfx` ersetzt wurde.
-- Die Host-Konfiguration wird atomar gespeichert. Beim Überschreiben entsteht `config.json.bak`; eine beschädigte Hauptdatei wird sichtbar aus dieser Sicherung wiederhergestellt. Sind Hauptdatei und Sicherung ungültig, startet der Host mit einer sichtbaren Fehlermeldung.
+- Die Host-Konfiguration wird atomar gespeichert. Beim Überschreiben entsteht `config.json.bak`. Lädt der Host wegen einer beschädigten Hauptdatei die Sicherung, zeigt er einen Hinweis an. Beim nächsten Speichern bleibt die Sicherung erhalten und die beschädigte Datei wird als `config.json.corrupt-…` abgelegt. Sind Hauptdatei und Sicherung ungültig, startet der Host mit einer sichtbaren Fehlermeldung.
 - Eine beschädigte Agent-Konfiguration führt zu einem sichtbaren Startfehler und erzeugt bewusst kein neues Token.
 
 ## Tests und Release

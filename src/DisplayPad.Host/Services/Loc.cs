@@ -10,7 +10,7 @@ public static class Loc
     public static string Language => _language;
 
     public static string Get(string key) =>
-        Application.Current.TryFindResource(key) is string s ? s : $"[{key}]";
+        Application.Current?.TryFindResource(key) is string s ? s : $"[{key}]";
 
     public static void Switch(string lang)
     {

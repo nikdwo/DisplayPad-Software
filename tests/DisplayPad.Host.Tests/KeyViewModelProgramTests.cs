@@ -9,6 +9,34 @@ namespace DisplayPad.Host.Tests;
 
 public sealed class KeyViewModelProgramTests
 {
+    [Fact]
+    public void ExportsDropInactiveCommandsEvenInsideFoldersAndRetainInMemoryDrafts()
+    {
+        var config = new ProfileConfig();
+        config.EnsurePages();
+        var profile = new ProfileViewModel(config);
+        var folder = profile.Pages[0].Keys[0];
+        folder.EditorAction = EditorActionType.Folder;
+        var key = folder.FolderPage!.Keys[0];
+        key.EditorAction = EditorActionType.Command;
+        key.CommandLine = "old-command";
+        key.WorkingDirectory = @"D:\old-folder";
+        key.EditorAction = EditorActionType.LaunchProgram;
+        key.ProgramPath = @"C:\old-path.LNK";
+        key.ProgramArguments = "old-args";
+        var exported = JsonSerializer.Serialize(profile.ToModel(forExport: true));
+        Assert.Contains("old-path.LNK", exported);
+        Assert.DoesNotContain("old-command", exported);
+        Assert.DoesNotContain("old-args", exported);
+        Assert.DoesNotContain("old-folder", exported);
+        key.EditorAction = EditorActionType.Hotkey;
+        key.Hotkey = "F2";
+        Assert.DoesNotContain("old-", JsonSerializer.Serialize(profile.Pages[0].ToModel(forExport: true)));
+        Assert.DoesNotContain("old-", JsonSerializer.Serialize(profile.ToModel()));
+        key.EditorAction = EditorActionType.Command;
+        Assert.Equal("old-command", key.CommandLine);
+    }
+
     [Theory]
     [InlineData(ActionTarget.Local)]
     [InlineData(ActionTarget.Remote)]

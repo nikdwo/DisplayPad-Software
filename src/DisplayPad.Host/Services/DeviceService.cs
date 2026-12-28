@@ -9,9 +9,7 @@ namespace DisplayPad.Host.Services;
 public interface IDeviceService : IDisposable
 {
     event Action<int>? RawKeyPressed;
-    event Action<int>? KeyPressed;
     event Action<bool>? PlugChanged;
-    int[] KeyMatrixMap { get; set; }
     bool IsConnected { get; }
     bool TryFindDevice();
     bool UploadKeyImage(int keyIndex, string imagePath, int indexBase);
@@ -29,20 +27,13 @@ public sealed class DeviceService : IDeviceService
     /// <summary>Roher KeyMatrix-Wert bei jedem Drücken (für Diagnose/Mapping).</summary>
     public event Action<int>? RawKeyPressed;
 
-    /// <summary>0-basierter Tastenindex nach Mapping, nur beim Drücken (nicht Loslassen).</summary>
-    public event Action<int>? KeyPressed;
-
     /// <summary>true = verbunden, false = getrennt.</summary>
     public event Action<bool>? PlugChanged;
 
-    /// <summary>Position im Array = Tastenindex, Wert = KeyMatrix-Code des SDK.</summary>
-    public int[] KeyMatrixMap { get; set; }
-
     public bool IsConnected { get { lock (_sdkSync) return _deviceId != 0 && _helper.DisplayPadIsDevicePlug(_deviceId); } }
 
-    public DeviceService(int[] keyMatrixMap)
+    public DeviceService()
     {
-        KeyMatrixMap = keyMatrixMap;
         _helper = new DisplayPadHelper();
         DisplayPadHelper.DisplayPadPlugCallBack += OnPlug;
         DisplayPadHelper.DisplayPadKeyCallBack += OnKey;
@@ -70,10 +61,6 @@ public sealed class DeviceService : IDeviceService
 
         _deviceId = deviceId;
         RawKeyPressed?.Invoke(keyMatrix);
-
-        int index = Array.IndexOf(KeyMatrixMap, keyMatrix);
-        if (index >= 0)
-            KeyPressed?.Invoke(index);
     }
 
     /// <summary>Sucht das Gerät, falls noch kein Plug-Event kam (SDK-Geräte-IDs beginnen bei 1).</summary>
